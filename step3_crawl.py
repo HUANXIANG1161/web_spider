@@ -4,6 +4,7 @@ from urllib.parse import urljoin
 
 import logging
 import os
+import storage
 
 from bs4 import BeautifulSoup
 import requests
@@ -109,6 +110,14 @@ def main():
     seed = "https://arxiv.org/list/cs.CL/2017-06"
     papers = crawl(seed, max_pages=4)
     logger.info(f"共抓到 {len(papers)} 篇论文")
+
+    conn = storage.get_connection()
+    storage.init_db(conn)
+    inserted, skipped = storage.save_papers(conn, papers)
+    logger.info(f"入库：新增 {inserted} 篇，重复跳过 {skipped} 篇")
+    count = storage.export_csv(conn)
+    logger.info(f"导出 CSV：{count} 篇 -> {storage.CSV_PATH}")
+    conn.close()
 
 
 if __name__ == "__main__":
