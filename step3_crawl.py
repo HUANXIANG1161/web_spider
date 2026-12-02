@@ -1,7 +1,7 @@
-from collections import deque
 import time
 from urllib.parse import urljoin
 
+import argparse
 import logging
 import os
 import storage
@@ -9,6 +9,7 @@ import storage
 from bs4 import BeautifulSoup
 import requests
 from fetcher import fetch_html
+from frontier import make_frontier
 
 from step2_parse import parse_paper
 
@@ -46,6 +47,7 @@ def crawl(
     max_pages: int = 4,
     stop_event=None,
     on_paper=None,
+    strategy: str = "bfs",
 ) -> list[dict]:
     attempted = 0        # 真正发起请求的页数（受 max_pages 限制）
     fetched = 0          # 下载成功的页数
@@ -53,7 +55,8 @@ def crawl(
     parse_failed = 0     # 下载成功但解析失败的页数
     skipped = 0          # robots 拒绝的 URL 数
 
-    queue = deque([seed])
+    frontier = make_frontier(strategy)
+    frontier.push(seed, 0)
     seen = {seed}
     papers = []
     policy = RobotsPolicy("CourseSpider")
@@ -61,12 +64,12 @@ def crawl(
     # 第一次会下载 robots.txt，并打印 arXiv 的 15 秒
     logger.info(f"robots delay: {policy.crawl_delay(seed)}")
 
-    while queue and attempted < max_pages:
+    while frontier and attempted < max_pages:
         if stop_event is not None and stop_event.is_set():
             logger.info("收到停止请求，结束爬取")
             break
 
-        url = queue.popleft()
+        url, depth = frontier.pop()
 
         if not policy.can_fetch(url):
             logger.warning(f"robots disallow: {url}")
@@ -111,7 +114,7 @@ def crawl(
         for link in extract_links(html, url):
             if link not in seen:
                 seen.add(link)
-                queue.append(link)
+                frontier.push(link, depth + 1)
 
     logger.info(
         f"完成：尝试 {attempted} 页，下载成功 {fetched} 页，"
@@ -123,9 +126,18 @@ def crawl(
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--strategy",
+        choices=["bfs", "dfs", "priority"],
+        default="bfs",
+    )
+    parser.add_argument("--max-pages", type=int, default=4)
+    args = parser.parse_args()
+
     setup_logging()
     seed = "https://arxiv.org/list/cs.CL/2017-06"
-    papers = crawl(seed, max_pages=4)
+    papers = crawl(seed, max_pages=args.max_pages, strategy=args.strategy)
     logger.info(f"共抓到 {len(papers)} 篇论文")
 
     conn = storage.get_connection()
