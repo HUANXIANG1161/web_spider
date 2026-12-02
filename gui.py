@@ -8,6 +8,13 @@ import storage
 from step3_crawl import crawl, setup_logging
 
 
+STRATEGY_LABELS = {
+    "BFS（广度优先）": "bfs",
+    "DFS（深度优先）": "dfs",
+    "大站优先（Priority）": "priority",
+}
+
+
 class QueueHandler(logging.Handler):
     """把 logging 记录送进 GUI 的消息队列。"""
 
@@ -30,6 +37,8 @@ class SpiderApp(tk.Tk):
             value="https://arxiv.org/list/cs.CL/2017-06"
         )
         self.max_pages_var = tk.IntVar(value=4)
+        self.strategy_var = tk.StringVar(value="BFS（广度优先）")
+        self.download_pdf_var = tk.BooleanVar(value=False)
         self.status_var = tk.StringVar(value="就绪")
 
         self.msg_queue = queue.Queue()
@@ -56,28 +65,54 @@ class SpiderApp(tk.Tk):
         self.rowconfigure(2, weight=3)
         self.rowconfigure(3, weight=1)
 
-        # 顶部控制区
+        # 顶部控制区：第一行参数，第二行动作
         top = ttk.Frame(self, padding=10)
         top.grid(row=0, column=0, sticky="ew")
+        top.columnconfigure(1, weight=1)
 
-        ttk.Label(top, text="种子 URL：").pack(side="left")
-        ttk.Entry(
-            top, textvariable=self.seed_var, width=55
-        ).pack(side="left", padx=(0, 10))
+        ttk.Label(top, text="种子 URL：").grid(
+            row=0, column=0, sticky="w"
+        )
+        ttk.Entry(top, textvariable=self.seed_var).grid(
+            row=0, column=1, sticky="ew", padx=(0, 10)
+        )
 
-        ttk.Label(top, text="最多页数：").pack(side="left")
+        ttk.Label(top, text="最多页数：").grid(
+            row=0, column=2, sticky="w"
+        )
         ttk.Spinbox(
             top, from_=1, to=20,
             textvariable=self.max_pages_var, width=5,
-        ).pack(side="left", padx=(0, 10))
+        ).grid(row=0, column=3, sticky="w", padx=(0, 10))
+
+        ttk.Label(top, text="策略：").grid(
+            row=0, column=4, sticky="w"
+        )
+        self.strategy_box = ttk.Combobox(
+            top,
+            textvariable=self.strategy_var,
+            values=list(STRATEGY_LABELS),
+            state="readonly",
+            width=18,
+        )
+        self.strategy_box.grid(row=0, column=5, sticky="w")
+
+        actions = ttk.Frame(top)
+        actions.grid(
+            row=1, column=0, columnspan=6, sticky="ew", pady=(8, 0)
+        )
+
+        ttk.Checkbutton(
+            actions, text="下载 PDF", variable=self.download_pdf_var
+        ).pack(side="left")
 
         self.start_btn = ttk.Button(
-            top, text="开始爬取", command=self.start_crawl
+            actions, text="开始爬取", command=self.start_crawl
         )
-        self.start_btn.pack(side="left")
+        self.start_btn.pack(side="left", padx=(10, 0))
 
         self.stop_btn = ttk.Button(
-            top, text="停止", command=self.stop_crawl,
+            actions, text="停止", command=self.stop_crawl,
             state="disabled",
         )
         self.stop_btn.pack(side="left", padx=5)
@@ -95,18 +130,20 @@ class SpiderApp(tk.Tk):
         tree_frame.rowconfigure(0, weight=1)
         tree_frame.columnconfigure(0, weight=1)
 
-        columns = ("title", "authors", "date", "url")
+        columns = ("title", "authors", "date", "pdf", "url")
         headings = {
             "title": "标题",
             "authors": "作者",
             "date": "发表时间",
+            "pdf": "PDF",
             "url": "URL",
         }
         widths = {
-            "title": 360,
-            "authors": 260,
+            "title": 340,
+            "authors": 240,
             "date": 100,
-            "url": 320,
+            "pdf": 80,
+            "url": 300,
         }
 
         self.tree = ttk.Treeview(
@@ -180,23 +217,34 @@ class SpiderApp(tk.Tk):
         self.stop_event.clear()
         self.start_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
+        self.strategy_box.configure(state="disabled")
         self.status_var.set("爬取中...")
+
+        strategy = STRATEGY_LABELS.get(self.strategy_var.get(), "bfs")
+        self.log(f"策略：{self.strategy_var.get()}，最多 {max_pages} 页")
 
         self.worker = threading.Thread(
             target=self._worker,
-            args=(seed, max_pages),
+            args=(
+                seed,
+                max_pages,
+                bool(self.download_pdf_var.get()),
+                strategy,
+            ),
             daemon=True,
         )
         self.worker.start()
         self.after(100, self._poll_queue)
 
-    def _worker(self, seed, max_pages):
+    def _worker(self, seed, max_pages, download_pdf, strategy):
         try:
             papers = crawl(
                 seed,
                 max_pages=max_pages,
                 stop_event=self.stop_event,
                 on_paper=lambda p: self.msg_queue.put(("paper", p)),
+                strategy=strategy,
+                download_pdf=download_pdf,
             )
 
             conn = storage.get_connection()
@@ -244,22 +292,28 @@ class SpiderApp(tk.Tk):
 
     def _add_paper(self, paper):
         authors = ", ".join(paper["authors"])
+        pdf_text = "已下载" if paper.get("pdf_path") else ""
         self.tree.insert(
             "", "end",
             values=(
                 paper["title"],
                 authors,
                 paper["publish_date"],
+                pdf_text,
                 paper["url"],
             ),
         )
 
     def _on_done(self, papers, inserted, skipped, csv_count):
         self.worker = None
+        pdf_count = sum(1 for p in papers if p.get("pdf_path"))
         state = "已停止" if self.stop_event.is_set() else "完成"
-        self.status_var.set(f"{state}，共 {len(papers)} 篇")
+        self.status_var.set(
+            f"{state}，共 {len(papers)} 篇，PDF {pdf_count} 个"
+        )
         self.log(
             f"{state}：论文 {len(papers)} 篇，"
+            f"PDF {pdf_count} 个，"
             f"入库新增 {inserted} 篇，重复 {skipped} 篇，"
             f"CSV 共 {csv_count} 篇"
         )
@@ -273,6 +327,7 @@ class SpiderApp(tk.Tk):
     def _finish(self):
         self.start_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")
+        self.strategy_box.configure(state="readonly")
 
     def _on_close(self):
         self._closing = True

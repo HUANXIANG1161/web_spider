@@ -10,6 +10,7 @@ from bs4 import BeautifulSoup
 import requests
 from fetcher import fetch_html
 from frontier import make_frontier
+from pdf_downloader import download_pdf as download_pdf_file
 
 from step2_parse import parse_paper
 
@@ -48,12 +49,16 @@ def crawl(
     stop_event=None,
     on_paper=None,
     strategy: str = "bfs",
+    download_pdf: bool = False,
 ) -> list[dict]:
     attempted = 0        # 真正发起请求的页数（受 max_pages 限制）
     fetched = 0          # 下载成功的页数
     fetch_failed = 0     # 重试后仍抓取失败的页数
     parse_failed = 0     # 下载成功但解析失败的页数
     skipped = 0          # robots 拒绝的 URL 数
+    pdf_ok = 0
+    pdf_failed = 0
+    pdf_skipped = 0
 
     frontier = make_frontier(strategy)
     frontier.push(seed, 0)
@@ -105,6 +110,36 @@ def crawl(
                 parse_failed += 1
                 continue
 
+            paper["pdf_path"] = ""
+            if download_pdf and paper.get("pdf_url"):
+                pdf_url = paper["pdf_url"]
+                if not policy.can_fetch(pdf_url):
+                    logger.warning(f"PDF robots disallow: {pdf_url}")
+                    pdf_skipped += 1
+                else:
+                    pdf_delay = policy.crawl_delay(pdf_url)
+                    should_download = True
+                    if stop_event is not None:
+                        if stop_event.wait(pdf_delay):
+                            logger.info("收到停止请求，跳过 PDF 下载")
+                            pdf_skipped += 1
+                            should_download = False
+                    else:
+                        time.sleep(pdf_delay)
+
+                    if should_download:
+                        try:
+                            logger.info(f"  下载 PDF: {pdf_url}")
+                            path = download_pdf_file(pdf_url)
+                            paper["pdf_path"] = str(path)
+                            pdf_ok += 1
+                            logger.info(f"  PDF: {path.name}")
+                        except Exception as exc:
+                            pdf_failed += 1
+                            logger.warning(
+                                f"PDF 下载失败，跳过：{pdf_url} -> {exc}"
+                            )
+
             papers.append(paper)
             logger.info(f"  标题: {paper['title']}")
 
@@ -119,7 +154,9 @@ def crawl(
     logger.info(
         f"完成：尝试 {attempted} 页，下载成功 {fetched} 页，"
         f"抓取失败 {fetch_failed} 页，解析失败 {parse_failed} 页，"
-        f"robots 跳过 {skipped} 个，论文 {len(papers)} 篇"
+        f"robots 跳过 {skipped} 个，PDF 成功 {pdf_ok} 个，"
+        f"PDF 失败 {pdf_failed} 个，PDF 跳过 {pdf_skipped} 个，"
+        f"论文 {len(papers)} 篇"
     )
 
     return papers
@@ -133,11 +170,17 @@ def main():
         default="bfs",
     )
     parser.add_argument("--max-pages", type=int, default=4)
+    parser.add_argument("--download-pdf", action="store_true")
     args = parser.parse_args()
 
     setup_logging()
     seed = "https://arxiv.org/list/cs.CL/2017-06"
-    papers = crawl(seed, max_pages=args.max_pages, strategy=args.strategy)
+    papers = crawl(
+        seed,
+        max_pages=args.max_pages,
+        strategy=args.strategy,
+        download_pdf=args.download_pdf,
+    )
     logger.info(f"共抓到 {len(papers)} 篇论文")
 
     conn = storage.get_connection()

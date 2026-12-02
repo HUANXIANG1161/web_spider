@@ -30,10 +30,16 @@ def init_db(conn: sqlite3.Connection) -> None:
             keywords TEXT NOT NULL,
             publish_date TEXT NOT NULL,
             pdf_url TEXT NOT NULL,
+            pdf_path TEXT NOT NULL DEFAULT '',
             fetched_at TEXT NOT NULL
         )
         """
     )
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(papers)")}
+    if "pdf_path" not in columns:
+        conn.execute(
+            "ALTER TABLE papers ADD COLUMN pdf_path TEXT NOT NULL DEFAULT ''"
+        )
     conn.commit()
 
 
@@ -46,8 +52,9 @@ def save_papers(conn: sqlite3.Connection, papers: list[dict]) -> tuple[int, int]
         cur = conn.execute(
             """
             INSERT OR IGNORE INTO papers
-                (url, title, authors, abstract, keywords, publish_date, pdf_url, fetched_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (url, title, authors, abstract, keywords, publish_date,
+                 pdf_url, pdf_path, fetched_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 paper["url"],
@@ -57,12 +64,19 @@ def save_papers(conn: sqlite3.Connection, papers: list[dict]) -> tuple[int, int]
                 json.dumps(paper["keywords"], ensure_ascii=False),
                 paper["publish_date"],
                 paper["pdf_url"],
+                paper.get("pdf_path", ""),
                 now,
             ),
         )
         if cur.rowcount==1:
             inserted+=1
-        else: skipped+=1
+        else:
+            skipped+=1
+            if paper.get("pdf_path"):
+                conn.execute(
+                    "UPDATE papers SET pdf_path = ? WHERE url = ?",
+                    (paper["pdf_path"], paper["url"]),
+                )
 
 
     conn.commit()
@@ -74,7 +88,8 @@ def export_csv(
 ) -> int:
     rows = conn.execute(
         """
-        SELECT title, authors, abstract, keywords, publish_date, url, pdf_url
+        SELECT title, authors, abstract, keywords, publish_date,
+               url, pdf_url, pdf_path
         FROM papers
         ORDER BY id
         """
@@ -93,6 +108,7 @@ def export_csv(
                 "publish_date",
                 "url",
                 "pdf_url",
+                "pdf_path",
             ],
         )
         writer.writeheader()
