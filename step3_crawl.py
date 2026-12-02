@@ -41,7 +41,12 @@ def extract_links(html: str, base_url: str) -> list[str]:
     return links
 
 
-def crawl(seed: str, max_pages: int = 4) -> list[dict]:
+def crawl(
+    seed: str,
+    max_pages: int = 4,
+    stop_event=None,
+    on_paper=None,
+) -> list[dict]:
     attempted = 0        # 真正发起请求的页数（受 max_pages 限制）
     fetched = 0          # 下载成功的页数
     fetch_failed = 0     # 重试后仍抓取失败的页数
@@ -57,6 +62,10 @@ def crawl(seed: str, max_pages: int = 4) -> list[dict]:
     logger.info(f"robots delay: {policy.crawl_delay(seed)}")
 
     while queue and attempted < max_pages:
+        if stop_event is not None and stop_event.is_set():
+            logger.info("收到停止请求，结束爬取")
+            break
+
         url = queue.popleft()
 
         if not policy.can_fetch(url):
@@ -66,7 +75,12 @@ def crawl(seed: str, max_pages: int = 4) -> list[dict]:
 
         delay = policy.crawl_delay(url)
         if attempted > 0:
-            time.sleep(delay)
+            if stop_event is not None:
+                if stop_event.wait(delay):
+                    logger.info("收到停止请求，结束爬取")
+                    break
+            else:
+                time.sleep(delay)
 
         attempted += 1
         logger.info(f"[{attempted}/{max_pages}] {url}")
@@ -90,6 +104,9 @@ def crawl(seed: str, max_pages: int = 4) -> list[dict]:
 
             papers.append(paper)
             logger.info(f"  标题: {paper['title']}")
+
+            if on_paper is not None:
+                on_paper(paper)
 
         for link in extract_links(html, url):
             if link not in seen:
