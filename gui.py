@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 
 import storage
-from step3_crawl import crawl, setup_logging
+from step3_crawl import DEFAULT_SEED, crawl, setup_logging
 
 
 STRATEGY_LABELS = {
@@ -29,13 +29,10 @@ class QueueHandler(logging.Handler):
 class SpiderApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("arXiv 论文爬虫")
-        self.geometry("1100x750")
-        self.minsize(900, 600)
+        self.title("论文爬虫")
+        self.geometry("1100x780")
+        self.minsize(900, 620)
 
-        self.seed_var = tk.StringVar(
-            value="https://arxiv.org/list/cs.CL/2017-06"
-        )
         self.max_pages_var = tk.IntVar(value=4)
         self.strategy_var = tk.StringVar(value="BFS（广度优先）")
         self.download_pdf_var = tk.BooleanVar(value=False)
@@ -70,10 +67,12 @@ class SpiderApp(tk.Tk):
         top.grid(row=0, column=0, sticky="ew")
         top.columnconfigure(1, weight=1)
 
-        ttk.Label(top, text="种子 URL：").grid(
-            row=0, column=0, sticky="w"
+        ttk.Label(top, text="种子 URL（每行一个）：").grid(
+            row=0, column=0, sticky="nw"
         )
-        ttk.Entry(top, textvariable=self.seed_var).grid(
+        self.seed_text = tk.Text(top, height=2, width=60, wrap="none")
+        self.seed_text.insert("1.0", DEFAULT_SEED)
+        self.seed_text.grid(
             row=0, column=1, sticky="ew", padx=(0, 10)
         )
 
@@ -101,6 +100,12 @@ class SpiderApp(tk.Tk):
         actions.grid(
             row=1, column=0, columnspan=6, sticky="ew", pady=(8, 0)
         )
+
+        ttk.Label(
+            top,
+            text="提示：大站优先建议填 2 个以上不同站点；每行一个 URL",
+            foreground="#666666",
+        ).grid(row=2, column=0, columnspan=6, sticky="w", pady=(4, 0))
 
         ttk.Checkbutton(
             actions, text="下载 PDF", variable=self.download_pdf_var
@@ -193,10 +198,30 @@ class SpiderApp(tk.Tk):
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
 
+    def _read_seeds(self) -> list[str]:
+        text = self.seed_text.get("1.0", "end").strip()
+        seeds = []
+        for line in text.splitlines():
+            for part in line.replace(",", " ").split():
+                url = part.strip()
+                if url and url not in seeds:
+                    seeds.append(url)
+        return seeds
+
     def start_crawl(self):
-        seed = self.seed_var.get().strip()
-        if not seed:
-            self.log("请输入种子 URL")
+        seeds = self._read_seeds()
+        if not seeds:
+            self.log("请输入至少一个种子 URL")
+            return
+
+        invalid = [
+            seed for seed in seeds
+            if not seed.startswith(("http://", "https://"))
+        ]
+        if invalid:
+            self.log(
+                f"种子 URL 必须以 http:// 或 https:// 开头：{invalid[0]}"
+            )
             return
 
         try:
@@ -218,15 +243,23 @@ class SpiderApp(tk.Tk):
         self.start_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
         self.strategy_box.configure(state="disabled")
+        self.seed_text.configure(state="disabled")
         self.status_var.set("爬取中...")
 
         strategy = STRATEGY_LABELS.get(self.strategy_var.get(), "bfs")
-        self.log(f"策略：{self.strategy_var.get()}，最多 {max_pages} 页")
+        self.log(
+            f"策略：{self.strategy_var.get()}，"
+            f"种子 {len(seeds)} 个，最多 {max_pages} 页"
+        )
+        for seed in seeds:
+            self.log(f"  - {seed}")
+        if strategy == "priority" and len(seeds) < 2:
+            self.log("提示：只有 1 个站点时，大站优先会退化为页面类型/深度排序")
 
         self.worker = threading.Thread(
             target=self._worker,
             args=(
-                seed,
+                seeds,
                 max_pages,
                 bool(self.download_pdf_var.get()),
                 strategy,
@@ -236,10 +269,10 @@ class SpiderApp(tk.Tk):
         self.worker.start()
         self.after(100, self._poll_queue)
 
-    def _worker(self, seed, max_pages, download_pdf, strategy):
+    def _worker(self, seeds, max_pages, download_pdf, strategy):
         try:
             papers = crawl(
-                seed,
+                seeds,
                 max_pages=max_pages,
                 stop_event=self.stop_event,
                 on_paper=lambda p: self.msg_queue.put(("paper", p)),
@@ -328,6 +361,7 @@ class SpiderApp(tk.Tk):
         self.start_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")
         self.strategy_box.configure(state="readonly")
+        self.seed_text.configure(state="normal")
 
     def _on_close(self):
         self._closing = True

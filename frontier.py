@@ -1,27 +1,27 @@
 from collections import deque
+from collections.abc import Callable
 import heapq
 import itertools
+import math
 from urllib.parse import urlparse
 
-SITE_WEIGHTS = {
-    "arxiv.org": 100,
-    # 以后加站点时在这里补，例如：
-    # "pubmed.ncbi.nlm.nih.gov": 90,
-    # "aclanthology.org": 80,
-}
-DEFAULT_WEIGHT = 10
+
+DEFAULT_SITE_COUNT = 0
+SEED_BOOST = 1_000_000_000
 
 
-def site_weight(url: str) -> int:
-    host = (urlparse(url).hostname or "").lower()
-    best_weight = DEFAULT_WEIGHT
-    best_len = -1
-    for domain, weight in SITE_WEIGHTS.items():
-        if host == domain or host.endswith("." + domain):
-            if len(domain) > best_len:
-                best_weight = weight
-                best_len = len(domain)
-    return best_weight
+def domain_of(url: str) -> str:
+    return (urlparse(url).hostname or "").lower()
+
+
+def dynamic_site_score(url: str, domain_seen: dict[str, int]) -> int:
+    """用已发现的 URL 数量近似站点规模，映射到 0-100。
+
+    1 个 -> 6，10 个 -> 21，100 个 -> 40，1000 个 -> 60。
+    这是“大站优先”的启发式定义；数量越大，站点得分越高。
+    """
+    count = domain_seen.get(domain_of(url), DEFAULT_SITE_COUNT)
+    return min(100, round(20 * math.log10(1 + count)))
 
 
 def page_type_bonus(url: str) -> int:
@@ -29,20 +29,25 @@ def page_type_bonus(url: str) -> int:
         return 30
     if "/abs/" in url:
         return 20
-    if "/pdf/" in url:
+    if "/pdf/" in url or url.lower().endswith(".pdf"):
         return 10
     return 0
 
 
-def priority_score(url: str, depth: int = 0) -> int:
-    return site_weight(url) * 1000 + page_type_bonus(url) * 10 - depth * 5
+def priority_score(
+    url: str,
+    depth: int = 0,
+    site_score_fn: Callable[[str], int] | None = None,
+) -> int:
+    site = site_score_fn(url) if site_score_fn is not None else 0
+    return site * 1000 + page_type_bonus(url) * 10 - depth * 5
 
 
 class BFSFrontier:
     def __init__(self):
         self._q = deque()
 
-    def push(self, url: str, depth: int = 0):
+    def push(self, url: str, depth: int = 0, is_seed: bool = False):
         self._q.append((url, depth))
 
     def pop(self) -> tuple[str, int]:
@@ -56,7 +61,7 @@ class DFSFrontier:
     def __init__(self):
         self._q = []
 
-    def push(self, url: str, depth: int = 0):
+    def push(self, url: str, depth: int = 0, is_seed: bool = False):
         self._q.append((url, depth))
 
     def pop(self) -> tuple[str, int]:
@@ -67,14 +72,21 @@ class DFSFrontier:
 
 
 class PriorityFrontier:
-    """按站点权重/页面类型/深度取下一个 URL。"""
+    """按动态站点规模、页面类型、深度取下一个 URL。
 
-    def __init__(self):
+    种子页统一加一个很高的临时优先级，保证填写的每个种子站点
+    都先被访问一次；之后才按站点规模严格排序。
+    """
+
+    def __init__(self, site_score_fn: Callable[[str], int] | None = None):
         self._heap = []
         self._seq = itertools.count()
+        self._site_score_fn = site_score_fn or (lambda url: 0)
 
-    def push(self, url: str, depth: int = 0):
-        score = priority_score(url, depth)
+    def push(self, url: str, depth: int = 0, is_seed: bool = False):
+        score = priority_score(url, depth, self._site_score_fn)
+        if is_seed:
+            score += SEED_BOOST
         heapq.heappush(self._heap, (-score, next(self._seq), url, depth))
 
     def pop(self) -> tuple[str, int]:
@@ -85,11 +97,14 @@ class PriorityFrontier:
         return bool(self._heap)
 
 
-def make_frontier(strategy: str):
+def make_frontier(
+    strategy: str,
+    site_score_fn: Callable[[str], int] | None = None,
+):
     if strategy == "bfs":
         return BFSFrontier()
     if strategy == "dfs":
         return DFSFrontier()
     if strategy == "priority":
-        return PriorityFrontier()
+        return PriorityFrontier(site_score_fn)
     raise ValueError(f"未知策略: {strategy!r}")
