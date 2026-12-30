@@ -1,0 +1,5 @@
+# Python 3.10+ (tested with Python 3.12)
+# tkinter, sqlite3, urllib.robotparser, logging, csv, json are Python standard library
+requests==2.31.0
+beautifulsoup4==4.12.2
+lxml==6.1.3
